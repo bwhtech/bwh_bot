@@ -37,7 +37,7 @@ for _handler in CONVERSATION_HANDLERS.values():
 		register_callback(_handler.callback_prefix)(_handler.handle_callback)
 
 
-@frappe.whitelist(allow_guest=True)  # nosemgrep
+@frappe.whitelist(allow_guest=True, methods=["POST"], rate_limit=None)  # nosemgrep
 def hook(**kwargs):
 	try:
 		settings = frappe.get_single("BWH Bot Settings")
