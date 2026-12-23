@@ -15,7 +15,26 @@ CUSTOM_FIELDS = {
 				"This is used instead of the Half Day checkbox so WFH is not split into "
 				"half present / half absent in attendance."
 			),
-		}
+		},
+		{
+			"fieldname": "custom_wfh_half",
+			"label": "WFH Half",
+			"fieldtype": "Select",
+			"options": "\nFirst Half\nSecond Half",
+			"insert_after": "custom_total_wfh_days",
+			"description": (
+				"The half worked from home on the WFH Half Date. The other half is in the office. "
+				"Empty for full days."
+			),
+		},
+		{
+			"fieldname": "custom_wfh_half_date",
+			"label": "WFH Half Date",
+			"fieldtype": "Date",
+			"insert_after": "custom_wfh_half",
+			"depends_on": "custom_wfh_half",
+			"mandatory_depends_on": "custom_wfh_half",
+		},
 	],
 }
 

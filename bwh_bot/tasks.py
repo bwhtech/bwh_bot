@@ -1,11 +1,13 @@
 import frappe
 from erpnext.setup.doctype.employee.employee import is_holiday
-from frappe.utils import add_months, get_first_day, get_last_day, today
+from frappe.utils import add_months, get_first_day, get_last_day, getdate, today
 
+from bwh_bot.handlers.wfh import FIRST_HALF, SECOND_HALF
 from bwh_bot.telegram_utils import broadcast_to_whitelisted_chats
 
 OFFICE_BRANCH = "Jagdalpur HQ"
 OFFICE_EMPLOYMENT_TYPE = "Full-time"
+OFFICE_HALF = {FIRST_HALF: SECOND_HALF, SECOND_HALF: FIRST_HALF}
 
 
 def _format_date_range(from_date, to_date):
@@ -46,7 +48,8 @@ def send_daily_leave_notification():
 
 def send_daily_office_notification():
 	"""Daily cron: notify whitelisted chats about employees coming to the office today."""
-	away_employees = _get_wfh_employees() | _get_employees_with_leave_application()
+	full_day_wfh, office_halves = _get_wfh_employees()
+	away_employees = full_day_wfh | _get_employees_with_leave_application()
 	employees = frappe.get_all(
 		"Employee",
 		filters={
@@ -66,25 +69,37 @@ def send_daily_office_notification():
 	if not office_employees:
 		return
 
-	lines = [f"• <b>{employee.employee_name}</b>" for employee in office_employees]
+	lines = []
+	for employee in office_employees:
+		office_half = office_halves.get(employee.name)
+		half_text = f" ({office_half.capitalize()})" if office_half else ""
+		lines.append(f"• <b>{employee.employee_name}</b>{half_text}")
 	message = "🏢 <b>People Coming to Office Today</b>\n\n" + "\n".join(lines)
 	broadcast_to_whitelisted_chats(message)
 
 
 def _get_wfh_employees():
+	"""Return employees at home all day, and the office half of those at home for half of today."""
 	current_day = today()
-	return set(
-		frappe.get_all(
-			"Attendance Request",
-			filters={
-				"docstatus": 1,
-				"reason": "Work From Home",
-				"from_date": ["<=", current_day],
-				"to_date": [">=", current_day],
-			},
-			pluck="employee",
-		)
+	requests = frappe.get_all(
+		"Attendance Request",
+		filters={
+			"docstatus": 1,
+			"reason": "Work From Home",
+			"from_date": ["<=", current_day],
+			"to_date": [">=", current_day],
+		},
+		fields=["employee", "custom_wfh_half", "custom_wfh_half_date"],
 	)
+
+	full_day_wfh = set()
+	office_halves = {}
+	for request in requests:
+		if request.custom_wfh_half and getdate(request.custom_wfh_half_date) == getdate(current_day):
+			office_halves[request.employee] = OFFICE_HALF[request.custom_wfh_half]
+		else:
+			full_day_wfh.add(request.employee)
+	return full_day_wfh, office_halves
 
 
 def _get_employees_with_leave_application():
