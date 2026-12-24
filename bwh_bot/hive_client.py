@@ -9,13 +9,12 @@ import frappe
 import requests
 from frappe.utils.password import get_decrypted_password
 
-# Remote calls happen inside a Telegram webhook request, so they must fail fast
-# rather than hold the worker open waiting on an unreachable site.
+# Remote calls happen while a user waits on the form in Raven, so they must fail fast.
 TIMEOUT = 10
 
-# Cap the pickers so a long list does not build an unwieldy inline keyboard.
-MAX_PROJECTS = 30
-MAX_MEMBERS = 30
+# Cap the form's dropdowns.
+MAX_PROJECTS = 200
+MAX_MEMBERS = 200
 
 
 class HiveSiteError(frappe.ValidationError):

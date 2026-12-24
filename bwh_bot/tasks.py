@@ -1,24 +1,27 @@
 import frappe
-from erpnext.setup.doctype.employee.employee import is_holiday
-from frappe.utils import add_months, get_first_day, get_last_day, getdate, today
+from erpnext.setup.doctype.employee.employee import get_holiday_list_for_employee, is_holiday
+from frappe.utils import (
+	add_days,
+	add_months,
+	escape_html,
+	formatdate,
+	get_first_day,
+	get_last_day,
+	getdate,
+	strip_html,
+	today,
+)
 
-from bwh_bot.handlers.wfh import FIRST_HALF, SECOND_HALF
-from bwh_bot.telegram_utils import broadcast_to_whitelisted_chats
+from bwh_bot.raven_bot import date_range, post_to_channel
+from bwh_bot.wfh import FIRST_HALF, SECOND_HALF
 
 OFFICE_BRANCH = "Jagdalpur HQ"
 OFFICE_EMPLOYMENT_TYPE = "Full-time"
 OFFICE_HALF = {FIRST_HALF: SECOND_HALF, SECOND_HALF: FIRST_HALF}
 
 
-def _format_date_range(from_date, to_date):
-	from_str = frappe.utils.formatdate(from_date, "d MMM")
-	if str(from_date) == str(to_date):
-		return from_str
-	return f"{from_str} → {frappe.utils.formatdate(to_date, 'd MMM')}"
-
-
 def send_daily_leave_notification():
-	"""Daily cron: notify whitelisted chats about employees on approved leave today."""
+	"""Daily cron: tell the Raven channel about employees on approved leave today."""
 	current_day = today()
 	leaves = frappe.get_all(
 		"Leave Application",
@@ -38,16 +41,24 @@ def send_daily_leave_notification():
 
 	lines = []
 	for leave in leaves:
-		date_range = _format_date_range(leave.from_date, leave.to_date)
+		dates = date_range(leave.from_date, leave.to_date)
 		half_day_text = " · Half Day" if leave.half_day else ""
-		lines.append(f"• <b>{leave.employee_name}</b> — {leave.leave_type} ({date_range}){half_day_text}")
+		lines.append(f"{_bold(leave.employee_name)} — {leave.leave_type} ({dates}){half_day_text}")
 
-	message = "🌴 <b>On Leave Today</b>\n\n" + "\n".join(lines)
-	broadcast_to_whitelisted_chats(message)
+	_post_list("🌴 On Leave Today", lines)
 
 
-def send_daily_office_notification():
-	"""Daily cron: notify whitelisted chats about employees coming to the office today."""
+def send_morning_office_notification():
+	"""Daily cron: tell the Raven channel who is in the office in the first half."""
+	_send_office_notification(FIRST_HALF)
+
+
+def send_afternoon_office_notification():
+	"""Daily cron: tell the Raven channel who is in the office in the second half."""
+	_send_office_notification(SECOND_HALF)
+
+
+def _send_office_notification(half):
 	full_day_wfh, office_halves = _get_wfh_employees()
 	away_employees = full_day_wfh | _get_employees_with_leave_application()
 	employees = frappe.get_all(
@@ -63,19 +74,60 @@ def send_daily_office_notification():
 	office_employees = [
 		employee
 		for employee in employees
-		if employee.name not in away_employees and not is_holiday(employee.name, raise_exception=False)
+		if employee.name not in away_employees
+		and office_halves.get(employee.name, half) == half
+		and not is_holiday(employee.name, raise_exception=False)
 	]
 
 	if not office_employees:
 		return
 
+	_post_list(
+		f"🏢 In the Office Today: {half}", [_bold(employee.employee_name) for employee in office_employees]
+	)
+
+
+def send_holiday_reminder():
+	"""Daily cron: tell the Raven channel about a holiday tomorrow. Weekly offs are left out."""
+	tomorrow = add_days(today(), 1)
+	employees_by_list = _get_employees_by_holiday_list(tomorrow)
+	holidays = frappe.get_all(
+		"Holiday",
+		filters={
+			"parenttype": "Holiday List",
+			"parent": ["in", list(employees_by_list)],
+			"holiday_date": tomorrow,
+			"weekly_off": 0,
+		},
+		fields=["parent", "description", "is_half_day"],
+		order_by="parent asc",
+	)
+	if not holidays:
+		return
+
 	lines = []
-	for employee in office_employees:
-		office_half = office_halves.get(employee.name)
-		half_text = f" ({office_half.capitalize()})" if office_half else ""
-		lines.append(f"• <b>{employee.employee_name}</b>{half_text}")
-	message = "🏢 <b>People Coming to Office Today</b>\n\n" + "\n".join(lines)
-	broadcast_to_whitelisted_chats(message)
+	for holiday in holidays:
+		half_day_text = " (Half Day)" if holiday.is_half_day else ""
+		line = f"{_bold(strip_html(holiday.description or '').strip())}{half_day_text}"
+		# Employees on another list work tomorrow, so say who is off.
+		if len(employees_by_list) > 1:
+			line += f" — {escape_html(', '.join(employees_by_list[holiday.parent]))}"
+		lines.append(line)
+	_post_list(f"🎉 Holiday Tomorrow ({formatdate(tomorrow, 'EEE, d MMM yyyy')})", lines)
+
+
+def _get_employees_by_holiday_list(date):
+	employees_by_list = {}
+	for employee in frappe.get_all(
+		"Employee",
+		filters={"status": "Active"},
+		fields=["name", "employee_name"],
+		order_by="employee_name asc",
+	):
+		holiday_list = get_holiday_list_for_employee(employee.name, raise_exception=False, as_on=date)
+		# Employees without a list are kept, because they have no holiday tomorrow.
+		employees_by_list.setdefault(holiday_list or "", []).append(employee.employee_name)
+	return employees_by_list
 
 
 def _get_wfh_employees():
@@ -145,7 +197,7 @@ def create_monthly_petty_cash_journal_entry():
 			"docstatus": 0,
 			"expense_date": ["between", [from_date, to_date]],
 		},
-		fields=["category", "sum(amount) as total"],
+		fields=["category", {"SUM": "amount", "as": "total"}],
 		group_by="category",
 	)
 
@@ -197,3 +249,12 @@ def create_monthly_petty_cash_journal_entry():
 		}
 	)
 	jv.insert()
+
+
+def _post_list(title, lines):
+	items = "".join(f"<li>{line}</li>" for line in lines)
+	post_to_channel(f"<p><strong>{title}</strong></p><ul>{items}</ul>")
+
+
+def _bold(text):
+	return f"<strong>{escape_html(text)}</strong>"

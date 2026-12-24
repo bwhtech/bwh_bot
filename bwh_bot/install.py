@@ -1,6 +1,9 @@
 import frappe
 from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
 
+from bwh_bot.message_actions import create_message_actions
+from bwh_bot.raven_bot import BOT_NAME
+
 CUSTOM_FIELDS = {
 	"Attendance Request": [
 		{
@@ -40,11 +43,24 @@ CUSTOM_FIELDS = {
 
 
 def after_install():
-	_make_custom_fields()
+	_setup()
 
 
 def after_migrate():
+	_setup()
+
+
+def _setup():
 	_make_custom_fields()
+	# Sites that had this app before it moved to Raven may not have Raven installed yet.
+	if "raven" in frappe.get_installed_apps():
+		_make_raven_bot()
+		create_message_actions()
+
+
+def _make_raven_bot():
+	if not frappe.db.exists("Raven Bot", BOT_NAME):
+		frappe.get_doc({"doctype": "Raven Bot", "bot_name": BOT_NAME}).insert(ignore_permissions=True)
 
 
 def _make_custom_fields():
