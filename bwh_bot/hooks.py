@@ -1,9 +1,11 @@
 app_name = "bwh_bot"
 app_title = "BWH Bot Backend"
 app_publisher = "BWH"
-app_description = "Our Telegram Bot"
+app_description = "HR, petty cash and Hive automations for Raven"
 app_email = "developers@buildwithhussain.com"
 app_license = "mit"
+
+required_apps = ["frappe/erpnext", "frappe/hrms", "frappe/raven"]
 
 # Apps
 # ------------------
@@ -138,8 +140,15 @@ after_migrate = "bwh_bot.install.after_migrate"
 
 doc_events = {
 	"Leave Application": {
-		"on_update": "bwh_bot.handlers.leave.on_leave_application_update",
-	}
+		"on_submit": "bwh_bot.leave.on_leave_application_submit",
+	},
+	"Attendance Request": {
+		"on_submit": "bwh_bot.wfh.on_attendance_request_submit",
+	},
+	"Raven Message": {
+		"after_insert": "bwh_bot.chat.conversation.on_raven_message",
+		"on_update": "bwh_bot.chat.conversation.on_raven_message_update",
+	},
 }
 
 # Scheduled Tasks
@@ -148,16 +157,19 @@ doc_events = {
 # Cron times are evaluated in the server's timezone.
 scheduler_events = {
 	"cron": {
-		# 10:30 AM — who is on leave and who is coming to the office today
+		# 10:30 AM: who is on leave, who is in the office in the first half, and any holiday tomorrow
 		"30 10 * * *": [
 			"bwh_bot.tasks.send_daily_leave_notification",
-			"bwh_bot.tasks.send_daily_office_notification",
+			"bwh_bot.tasks.send_morning_office_notification",
+			"bwh_bot.tasks.send_holiday_reminder",
 		],
-		# 3:00 PM — second office reminder for the day
+		# 3:00 PM: who is in the office in the second half.
+		# Frappe keeps one schedule per method, so the two office lists need their own methods.
 		"0 15 * * *": [
-			"bwh_bot.tasks.send_daily_office_notification",
+			"bwh_bot.tasks.send_afternoon_office_notification",
 		],
 	},
+	"hourly": ["bwh_bot.hive_tasks.sync_form_options"],
 	"monthly": ["bwh_bot.tasks.create_monthly_petty_cash_journal_entry"],
 }
 
